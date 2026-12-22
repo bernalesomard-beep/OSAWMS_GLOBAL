@@ -420,10 +420,10 @@ tailwind.config = {
 <script>
 (function(){
   // ═══════════════════════════════════════════════════════════
-  // CONFIGURACION — pega aqui los links "publicar en la web" (CSV) de tus 2 hojas
+  // CONFIGURACION
   // ═══════════════════════════════════════════════════════════
-  const USUARIOS_CSV = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQJG_mh5j1A3OhOpJNoRzmL5LjpiGhQymjQgKdzk6f7C6w-DoGmbgDNjuhDgjqHpKSYI-mLH_J41oWf/pub?gid=1285470470&single=true&output=csv';
-  const ROLES_CSV    = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQJG_mh5j1A3OhOpJNoRzmL5LjpiGhQymjQgKdzk6f7C6w-DoGmbgDNjuhDgjqHpKSYI-mLH_J41oWf/pub?gid=1082263804&single=true&output=csv';
+  // URL de la aplicación web de Apps Script (termina en /exec)
+  const API_LOGIN = 'https://script.google.com/macros/s/AKfycbySY7VDVAbiYM2osNCsnfyVPR-SwOuA31zcsPx9ydQOVoUiNtUQLxd5XYp6GKeNO9LOjg/exec';
 
   // Cada seccion: la CLAVE es el nombre de columna en la hoja ROLES (mismo texto exacto, sin importar mayus/minus).
   // Si la columna no existe en tu hoja ROLES, esa seccion simplemente no aparece para nadie.
@@ -482,40 +482,6 @@ tailwind.config = {
   const loginBtnLbl  = document.getElementById('login-btn-label');
   const loginBtn     = document.getElementById('login-btn');
 
-  // ── Parser CSV simple (soporta comillas) ──
-  function parseCSV(text) {
-    const rows = [];
-    let row = [], field = '', inQuotes = false;
-    for (let i = 0; i < text.length; i++) {
-      const c = text[i], n = text[i+1];
-      if (inQuotes) {
-        if (c === '"' && n === '"') { field += '"'; i++; }
-        else if (c === '"') { inQuotes = false; }
-        else { field += c; }
-      } else {
-        if (c === '"') inQuotes = true;
-        else if (c === ',') { row.push(field); field = ''; }
-        else if (c === '\r') { /* skip */ }
-        else if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
-        else field += c;
-      }
-    }
-    if (field.length || row.length) { row.push(field); rows.push(row); }
-    if (!rows.length) return [];
-    const headers = rows[0].map(h => h.trim());
-    return rows.slice(1).filter(r => r.some(v => (v||'').trim() !== '')).map(r => {
-      const obj = {};
-      headers.forEach((h, idx) => { obj[h] = (r[idx] !== undefined ? r[idx] : '').trim(); });
-      return obj;
-    });
-  }
-
-  async function fetchCSV(url) {
-    const res = await fetch(url + (url.includes('?') ? '&' : '?') + 'cb=' + Date.now());
-    if (!res.ok) throw new Error('No se pudo leer la hoja (' + res.status + ')');
-    return parseCSV(await res.text());
-  }
-
   function setLoading(isLoading) {
     if (isLoading) { loginLoading.classList.add('show','flex'); loginBtnLbl.classList.add('hidden'); loginBtn.disabled = true; }
     else { loginLoading.classList.remove('show','flex'); loginBtnLbl.classList.remove('hidden'); loginBtn.disabled = false; }
@@ -531,35 +497,24 @@ tailwind.config = {
     loginError.classList.add('hidden');
     setLoading(true);
     try {
-      const [usuarios, roles] = await Promise.all([ fetchCSV(USUARIOS_CSV), fetchCSV(ROLES_CSV) ]);
-      const match = usuarios.find(function (row) {
-        const rowUser = (row.USUARIO || row.usuario || '').trim().toLowerCase();
-        const rowPass = (row.CLAVE || row.clave || '').trim();
-        return rowUser === u && rowPass.toLowerCase() === p.toLowerCase();
+      // text/plain evita la verificación previa (CORS) que Apps Script no admite
+      const res = await fetch(API_LOGIN, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ usuario: u, clave: p })
       });
+      const data = await res.json();
 
-      if (!match) {
-        loginError.textContent = 'Usuario o contraseña incorrectos.';
+      if (!data.ok) {
+        loginError.textContent = data.error;
         loginError.classList.remove('hidden');
         setLoading(false);
         return;
       }
 
-      const rolNombre = (match.ROL || match.rol || '').trim();
-      const rolRow = roles.find(function (row) {
-        return (row.ROL || row.rol || '').trim().toLowerCase() === rolNombre.toLowerCase();
-      });
-
-      if (!rolRow) {
-        loginError.textContent = 'Tu usuario no tiene un rol configurado correctamente. Contacta al administrador.';
-        loginError.classList.remove('hidden');
-        setLoading(false);
-        return;
-      }
-
+      const rolNombre = data.rol;
       const allowed = Object.keys(SECTIONS).filter(function (key) {
-        const val = (rolRow[key] || '').trim().toUpperCase();
-        return val === 'TRUE' || val === 'VERDADERO' || val === '1';
+        return data.allowed.indexOf(key.toUpperCase()) !== -1;
       });
 
       if (!allowed.length) {
@@ -577,7 +532,7 @@ tailwind.config = {
         } catch (e) { /* navegador sin soporte, se ignora */ }
       }
 
-      const session = { usuario: match.USUARIO || match.usuario, rol: rolNombre, allowed: allowed };
+      const session = { usuario: data.usuario, rol: rolNombre, allowed: allowed };
       sessionStorage.setItem('panel_auth', JSON.stringify(session));
       setLoading(false);
       showHub(session);
